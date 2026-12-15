@@ -11,6 +11,7 @@ import { detectDrift } from './driftAgent.js';
 import { detectTampering } from './tamper.js';
 import { computeConfidenceAndGate } from './confidence.js';
 import { assertValidVerdict } from '../shared/schema.js';
+import { fakeVerify, isFakeMode } from './fakeVerify.js';
 
 /**
  * Runs the full Verdict verification pipeline on an aggregated context object.
@@ -22,6 +23,11 @@ import { assertValidVerdict } from '../shared/schema.js';
  * @returns {Promise<object>} Validated verdict matching src/shared/schema.js
  */
 export async function verify(context, { issueKey, runId, settings } = {}) {
+  // VERDICT_FAKE=true: return an example verdict without running any agents.
+  if (isFakeMode()) {
+    return fakeVerify(context, { issueKey, runId });
+  }
+
   // TODO(Tayyab): Orchestrate parallel agent execution, retries, and rich evidence synthesis.
   const resolvedIssueKey = issueKey || context?.issue?.key || 'UNKNOWN-0';
   const resolvedRunId = runId || `run-${Date.now()}`;
