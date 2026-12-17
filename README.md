@@ -24,9 +24,9 @@ Verdict also performs deterministic checks for **tampering** (tests or acceptanc
 | `src/rovo/agentActions.js` | **Ayesha** | `rovo:agent` action handlers |
 | `src/resolvers/index.js` | **Ayesha** | Custom UI backend resolver (only door from UI to backend) |
 | `src/shared/` | **Hina** | Shared verdict schema & validator, constants, and sample fixtures |
-| `src/agents/` | **Hina + Tayyab** | Pipeline orchestration (`verify.js` - Tayyab), `auditorAgent.js` (Tayyab), `model.js` (Tayyab), `contractAgent.js` (Hina), `skepticAgent.js` (Hina), `driftAgent.js` (Hina), `tamper.js` (Hina), `confidence.js` (Hina) |
+| `src/agents/` | **Hina + Tayyab** | Pipeline orchestration (`verify.js` - Tayyab), `auditorAgent.js` + `auditorRules.js` (Tayyab), `model.js` (Tayyab), `fakeVerify.js` (Tayyab), `contractAgent.js` (Hina), `skepticAgent.js` (Hina), `driftAgent.js` (Hina), `tamper.js` (Hina), `confidence.js` (Hina) |
 | `static/panel/` | **Shiza** | React + Vite Custom UI (`IssuePanel`, `AdminSettings`, components, `MOCK` fixture mode) |
-| `test/` | **Hina** | Vitest unit tests (`schema`, `tamper`, `drift`) and gold evaluation cases |
+| `test/` | **Hina + Tayyab** | Vitest unit tests (`schema`, `tamper`, `drift` - Hina; `auditor`, `fakeVerify` - Tayyab) and gold evaluation cases (Hina) |
 
 ## Setup
 
@@ -58,12 +58,64 @@ Prerequisite: Node.js 20 or later (`node --version`).
 - Shiza: no Forge needed. cd static/panel && npm install && npm run dev
   with MOCK=true.
 - Hina: no Forge needed. npm install && npx vitest.
-- Tayyab: Forge only when testing real Rovo calls.
+- Tayyab: no Forge needed for the pipeline. npm install && npx vitest.
 
 ## Warning
 `forge register` writes its own app ID into manifest.yml. Only Ayesha's app
 ID is committed. If anyone else registers, revert that manifest change
 before pushing.
+
+## Agent pipeline (Tayyab)
+
+`verify(context)` runs the agents in order and returns one verdict that matches `src/shared/schema.js`:
+
+1. **Contract Agent** (Hina) turns the acceptance criteria into claims.
+2. **Auditor Agent** (Tayyab) checks each claim against the PR's code changes, test changes, commits and test results.
+3. **Skeptic Agent** (Hina) challenges the result; tamper, drift and confidence rules set the gate.
+
+### What the Auditor catches
+
+The Auditor works with plain rules first (`auditorRules.js`), so it is free, needs no AI and gives the same answer every time:
+
+- **Wrong settings:** the ticket says 5 attempts but the code sets `MAX_ATTEMPTS = 10`. Units are understood (15 minutes = `900000` ms), and loop counters or ordinary object fields are ignored.
+- **Weakened tests:** a check replaced by a weaker one (`toBe(423)` → `toBeGreaterThanOrEqual(400)`), a skipped test, or checks deleted with nothing put back.
+- **Failing test runs**, and **suspicious commits** such as "adjust test to pass CI".
+- **Proof:** a claim is Verified only when matching code AND a matching test are found and no test fails. Otherwise it is Unverified, with a note saying exactly what is missing.
+
+Every piece of evidence links to the PR file (`…/pull-requests/42#chg-<path>`) or the commit.
+
+On the demo ticket (`src/shared/fixtures/context.sample.json`, PROJ-12) the lockout claim comes out **Contradicted** with three pieces of evidence: the wrong `MAX_ATTEMPTS`, the weakened test and the "adjust threshold test to pass CI" commit.
+
+### Switches (environment variables)
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `VERDICT_FAKE` | off | `true` makes `verify()` return an example verdict straight away, with no agents. Picked by issue key: PROJ-10 pass, PROJ-12 contradicted, PROJ-19 spec-defect; other keys always get the same one of the three. On Forge: `forge variables set VERDICT_FAKE true` |
+| `VERDICT_AI` | off | Turns on the AI layer in `model.js`. Off = rules only (free). The AI can never overrule a Contradicted finding, and if it fails the rules answer stands. |
+
+### Errors
+
+`verify()` never throws. On failure it returns a schema-valid verdict with `status: "error"` and the message in an `error` field (not in `specDefects`).
+
+### Model layer and Rovo
+
+A Forge backend function cannot call a Rovo agent and get an answer back (there is no such API today), so `model.js` sends AI calls through a pluggable `askModel()` with 3 tries, a 20-second timeout and JSON clean-up. AI stays off until the team chooses a model (for example Forge LLM). `invokeRovoModel()` is kept so the Contract and Skeptic agents keep working.
+
+### Tests
+
+`test/auditor.test.js` (27 tests) and `test/fakeVerify.test.js` (8 tests) cover the demo ticket, the gold cases, false-alarm cases, the AI switch and error handling.
+
+On Windows, `npm test` and `npm run lint` fail if the folder path contains `&` (for example "Inovix & Co"). Run them directly instead:
+
+```
+node node_modules/vitest/vitest.mjs run
+ESLINT_USE_FLAT_CONFIG=false node node_modules/eslint/bin/eslint.js src test
+```
+
+### Needs from others
+
+- **Ayesha:** `getPullRequest()` in `bitbucket.js` returns `changedFiles: []`, so on a real site the Auditor has no code changes to read. It needs the PR diff (path + patch per file).
+- **Shiza:** the panel reads the error message from `specDefects[0]`; it should read `verdict.error` first.
 
 ## Additional Documentation
 
